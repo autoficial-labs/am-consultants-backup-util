@@ -1,4 +1,5 @@
 // Local stand-in for the parts of the Cloudflare REST API the built-in server setup uses.
+// Error codes and statuses are the ones the real API gave (recorded 2026-12-25).
 // It checks request shapes (multipart upload, bindings, cron, secrets), runs the D1 migration
 // SQL in a real SQLite database, and answers the server's health check.
 //
@@ -90,7 +91,7 @@ async function handle(method, path, query, req, rawBody) {
   }
 
   if (!path.startsWith('/client/v4/')) return fail(404, 7003, 'No route');
-  if (req.headers.authorization !== `Bearer ${TOKEN}`) return fail(400, 9109, 'Invalid access token');
+  if (req.headers.authorization !== `Bearer ${TOKEN}`) return fail(403, 9109, 'Invalid access token');
   const p = path.slice('/client/v4'.length);
   state.log.push(`${method} ${p}`);
 
@@ -139,11 +140,13 @@ async function handle(method, path, query, req, rawBody) {
       return ok({ bindings: [...worker.metadata.bindings, ...Object.keys(worker.secrets).map((n) => ({ type: 'secret_text', name: n }))] });
     }
     if (sub === '/schedules' && method === 'PUT') {
+      if (!state.subdomain) return fail(403, 10063, 'You need a workers.dev subdomain in order to proceed. Please go to the dashboard and open the Workers menu.');
       const body = json();
       if (!Array.isArray(body) || body.some((s) => typeof s.cron !== 'string')) return fail(400, 10021, 'Bad schedules body');
       worker.schedules = body.map((s) => s.cron);
       return ok({ schedules: body });
     }
+    if (sub === '/subdomain' && method === 'GET') return ok({ enabled: worker.subdomainEnabled, previews_enabled: false });
     if (sub === '/subdomain' && method === 'POST') {
       const body = json();
       if (!state.subdomain) return fail(400, 10007, 'Account has no workers.dev subdomain');
@@ -157,11 +160,17 @@ async function handle(method, path, query, req, rawBody) {
       return ok({ name: body.name, type: body.type });
     }
   }
+  // "taken-name" is in use; "raced-name" looks free but is taken by the time it is claimed.
+  w = rest.match(/^\/workers\/subdomains\/([a-z0-9-]+)$/);
+  if (w && method === 'GET') {
+    if (w[1] === 'taken-name') return fail(403, 10031, `Subdomain '${w[1]}' is unavailable. Please try a different one.`);
+    return fail(404, 10032, `Subdomain '${w[1]}' is available but not configured.`);
+  }
   if (rest === '/workers/subdomain') {
-    if (method === 'GET') return state.subdomain ? ok({ subdomain: state.subdomain }) : fail(404, 10007, 'workers.dev subdomain not found');
+    if (method === 'GET') return state.subdomain ? ok({ subdomain: state.subdomain }) : fail(404, 10007, 'You do not have a workers.dev subdomain.');
     if (method === 'PUT') {
       const { subdomain } = json();
-      if (subdomain === 'taken-name') return fail(409, 10036, 'Subdomain is already taken');
+      if (['taken-name', 'raced-name'].includes(subdomain)) return fail(403, 10031, `Subdomain '${subdomain}' is unavailable. Please try a different one.`);
       state.subdomain = subdomain;
       return ok({ subdomain });
     }

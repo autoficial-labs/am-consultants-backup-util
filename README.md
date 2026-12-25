@@ -102,6 +102,7 @@ $env:AM_E2E_SERVER="http://localhost:8787"; cargo test --test e2e -- --nocapture
 
 node tests/mock-cloudflare.mjs               # (in app/src-tauri) stand-in for the Cloudflare API
 $env:AM_CF_MOCK="http://127.0.0.1:8899"; cargo test --test cloudflare -- --nocapture
+$env:AM_CF_LIVE_TOKEN="<token>"; cargo test --test cloudflare_live -- --nocapture   # real account, only reads
                                              # server setup: retry after failure, updates, setup keys, bindings
 
 node tests/mock-tally.mjs                    # stand-in for Tally's XML server (UTF-16, bad characters, errors)
@@ -177,9 +178,9 @@ npm run app:build
 
 Outputs in `app/src-tauri/target/release/bundle/` (or under your Cargo target directory if you set one):
 
-- Windows: `nsis/AM Backup_1.0.0_x64-setup.exe` (per-user installer, no admin rights needed) and
-  `msi/AM Backup_1.0.0_x64_en-US.msi`
-- macOS (build on a Mac): `macos/AM Backup.app` and `dmg/AM Backup_1.0.0_*.dmg`
+- Windows: `nsis/AM Backup_1.0.1_x64-setup.exe` (per-user installer, no admin rights needed) and
+  `msi/AM Backup_1.0.1_x64_en-US.msi`
+- macOS (build on a Mac): `macos/AM Backup.app` and `dmg/AM Backup_1.0.1_*.dmg`
 
 **Pre-configure the production server** so staff never type an address: set it at build time and the
 sign-in screen offers it as "Office backup server".

@@ -1,6 +1,6 @@
 [package]
 name = "am-backup"
-version = "1.0.0"
+version = "1.0.1"
 description = "AM Backup: backup and restore for Tally data folders"
 authors = ["AFLABS"]
 edition = "2021"

@@ -122,7 +122,7 @@
   <ul>
     <li>A computer with Windows 10, Windows 11 or macOS 11 (or a later version).</li>
     <li>A connection to the internet.</li>
-    <li>The installation file <span class="file">AM Backup_1.0.0_x64-setup.exe</span>. Your IT support gives you this file.</li>
+    <li>The installation file <span class="file">AM Backup_1.0.1_x64-setup.exe</span>. Your IT support gives you this file.</li>
     <li>Your username and password. The administrator gives them to you.</li>
   </ul>
 
@@ -222,7 +222,7 @@
     <li>Examine the checks. If a check shows a red symbol, read its message and do the step that it gives. Then click <span class="ui">Check again</span>.</li>
     <li>If the field <span class="ui">Your workers.dev name</span> shows, examine the name. Change it if necessary. The name becomes part of the server address.</li>
     <li>Click <span class="ui">Set up server</span>.</li>
-    <li>Wait until all steps show a green symbol. This takes 1 to 5 minutes.</li>
+    <li>Wait until all steps show a green symbol. This takes 2 to 10 minutes. The last step is the longest.</li>
   </ol>
   <figure data-shot="setup-progress" data-caption="The steps of the setup">
   </figure>
@@ -774,6 +774,7 @@
       <tr><td>The <span class="ui">Tally data</span> page shows <b>Tally not connected</b>.</td><td>The XML server of Tally is off, or Tally is not open on this computer.</td><td>Turn on the XML server. Refer to <a href="#tally-connect">6.3</a>.</td></tr>
       <tr><td>The server setup stops at <b>R2 storage</b>.</td><td>R2 is not on in the Cloudflare account.</td><td>In Cloudflare, open R2 and turn it on. Then click <span class="ui">Check again</span>. Refer to <a href="#server-setup">2.7</a>.</td></tr>
       <tr><td>The server setup tells you that the token cannot do a step.</td><td>The token does not have all four permissions.</td><td>Make a new token with <span class="ui">Open Cloudflare token page</span>. Refer to <a href="#server-setup">2.7</a>.</td></tr>
+      <tr><td>The server setup tells you that the workers.dev name is already used.</td><td>A different Cloudflare account has the same name.</td><td>Click <span class="ui">Back</span>. Type a different name. Then click <span class="ui">Set up server</span>.</td></tr>
       <tr><td>The status shows <b>Can't reach the server</b>.</td><td>There is no internet connection, or the server address is incorrect.</td><td>Examine the connection. AM Backup tries again automatically. If the problem continues, speak to your IT support.</td></tr>
       <tr><td>A message tells you that some files <b>could not be read</b>.</td><td>A different program used the files.</td><td>Nothing. AM Backup tries again later. If the problem continues, close Tally.</td></tr>
       <tr><td>The status shows <b>The backup folder is not available</b>.</td><td>The drive or the network folder has no connection.</td><td>Connect the drive. Or select the folder again. Refer to <a href="#select-folder">4.1</a>.</td></tr>

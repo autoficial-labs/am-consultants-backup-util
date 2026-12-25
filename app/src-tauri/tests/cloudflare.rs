@@ -57,8 +57,7 @@ async fn server_setup_end_to_end() {
     assert!(pre.ready, "{:?}", pre.checks);
     assert!(!pre.worker_exists && pre.database_id.is_none() && !pre.bucket_exists);
 
-    // First attempt fails at the address step (name taken); a retry with another name must
-    // pick up the half-made server instead of duplicating anything.
+    // A name that is in use is found before anything is made, and the token is not blamed.
     let events: Arc<Mutex<Vec<StepEvent>>> = Arc::default();
     let sink = events.clone();
     let emit = move |e: StepEvent| sink.lock().unwrap().push(e);
@@ -68,7 +67,17 @@ async fn server_setup_end_to_end() {
         subdomain: Some("taken-name".into()),
     };
     let err = cloudflare::deploy(&api, &req, &emit).await.unwrap_err();
-    assert!(err.contains("already taken"), "{err}");
+    assert!(err.contains("already used") && !err.contains("token"), "{err}");
+    assert!(events.lock().unwrap().iter().any(|e| e.step == "check" && e.state == "failed"));
+    let st = mock_state(&base).await;
+    assert!(st["workers"].as_object().unwrap().is_empty() && st["dbs"].as_object().unwrap().is_empty(), "nothing is made yet");
+
+    // The name is lost to someone else in between: a retry with another name must pick up the
+    // half-made server instead of duplicating anything.
+    events.lock().unwrap().clear();
+    req.subdomain = Some("raced-name".into());
+    let err = cloudflare::deploy(&api, &req, &emit).await.unwrap_err();
+    assert!(err.contains("already used") && !err.contains("token"), "{err}");
     assert!(events.lock().unwrap().iter().any(|e| e.step == "address" && e.state == "failed"));
     let st = mock_state(&base).await;
     assert!(st["workers"]["am-backup-api"]["secrets"]["SETUP_KEY"].is_string(), "a new server is uploaded with a setup key");
@@ -81,7 +90,7 @@ async fn server_setup_end_to_end() {
     assert!(!out.created_worker && out.online && out.needs_setup);
     let key1 = out.setup_key.clone().expect("server without administrator gets a key we know");
     let steps: Vec<String> = events.lock().unwrap().iter().filter(|e| e.state == "done").map(|e| e.step.to_string()).collect();
-    assert_eq!(steps, ["check", "database", "tables", "storage", "upload", "schedule", "address", "online", "access"]);
+    assert_eq!(steps, ["check", "database", "tables", "storage", "upload", "address", "schedule", "online", "access"]);
 
     let st = mock_state(&base).await;
     let w = &st["workers"]["am-backup-api"];

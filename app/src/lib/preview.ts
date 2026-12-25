@@ -142,7 +142,7 @@ export async function previewInvoke<T>(cmd: string, args: Record<string, any> = 
   const r = await (async (): Promise<unknown> => {
     switch (cmd) {
       case 'app_info':
-        return { version: '1.0.0', os: 'windows x86_64 (preview)', deviceName: 'OFFICE-PC', dataDir: 'C:\\Users\\Office\\AppData\\Roaming\\ltd.autoficial.ambackup', logDir: null };
+        return { version: '1.0.1', os: 'windows x86_64 (preview)', deviceName: 'OFFICE-PC', dataDir: 'C:\\Users\\Office\\AppData\\Roaming\\ltd.autoficial.ambackup', logDir: null };
       case 'app_ready':
         return null;
       case 'get_config':
@@ -265,7 +265,7 @@ export async function previewInvoke<T>(cmd: string, args: Record<string, any> = 
         return { restored: args.paths?.length ?? 12, removed: args.removeExtras ? 2 : 0, bytes: 4_200_000, failed: [], seconds: 6, cancelled: false };
       case 'get_logs':
         return [
-          { at: Date.now() - 3_600_000, level: 'info', message: 'AM Backup engine started (version 1.0.0)' },
+          { at: Date.now() - 3_600_000, level: 'info', message: 'AM Backup engine started (version 1.0.1)' },
           { at: Date.now() - 3_500_000, level: 'info', message: 'Watching C:\\TallyPrime\\Data' },
           { at: Date.now() - 600_000, level: 'warn', message: '1 file(s) were in use and will be retried: Data/10001/TranMgr.1800' },
           { at: Date.now() - 240_000, level: 'info', message: 'Backed up 3 changed (182 KB uploaded)' },
@@ -315,13 +315,13 @@ export async function previewInvoke<T>(cmd: string, args: Record<string, any> = 
           ['tables', '1 update(s) applied'],
           ['storage', `Created "${args.request.names.bucket}"`],
           ['upload', 'Version 1.0.0'],
-          ['schedule', null],
           ['address', `${args.request.names.worker}.${args.request.subdomain}.workers.dev`],
+          ['schedule', null],
           ['online', null],
         ];
         const hold = new URLSearchParams(location.search).get('deployHold');
         for (const [step, detail] of order) {
-          emit('server-setup', { step, state: 'running', detail: step === 'online' ? 'A new address can take a few minutes to start working.' : null });
+          emit('server-setup', { step, state: 'running', detail: step === 'online' ? 'Cloudflare is starting the new address. This usually takes 2 to 5 minutes, sometimes 10.' : null });
           if (hold === step) return new Promise(() => undefined);
           await sleep(step === 'online' ? 1600 : 650);
           emit('server-setup', { step, state: 'done', detail });

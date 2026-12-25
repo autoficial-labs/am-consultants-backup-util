@@ -60,7 +60,7 @@ const STEP_LABELS: Record<SetupStepId, string> = {
   online: 'Wait for the server to answer',
   access: 'Prepare the administrator sign-up',
 };
-const RUN_ORDER: SetupStepId[] = ['check', 'database', 'tables', 'storage', 'upload', 'schedule', 'address', 'online'];
+const RUN_ORDER: SetupStepId[] = ['check', 'database', 'tables', 'storage', 'upload', 'address', 'schedule', 'online'];
 
 const useStyles = makeStyles({
   root: { display: 'flex', flexDirection: 'column', gap: '20px' },

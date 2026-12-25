@@ -63,8 +63,18 @@ impl CfError {
         };
         CfError { status: 0, code: 0, message }
     }
+    /// The token is wrong or misses a permission. The status alone does not tell: Cloudflare also
+    /// answers 403 when the account is not ready (10063) or a name is in use (10031).
     pub fn is_auth(&self) -> bool {
-        matches!(self.status, 401 | 403) || matches!(self.code, 1000 | 6003 | 6111 | 9106 | 9109 | 10000 | 10001)
+        matches!(self.code, 1000 | 6003 | 6111 | 7403 | 9106 | 9109 | 10000) || (matches!(self.status, 401 | 403) && matches!(self.code, 0 | 10001 | 10002 | 10003))
+    }
+    /// The account has no workers.dev name yet.
+    pub fn no_subdomain(&self) -> bool {
+        self.code == 10063
+    }
+    /// Somebody else uses this workers.dev name.
+    pub fn name_taken(&self) -> bool {
+        self.code == 10031
     }
     pub fn r2_not_enabled(&self) -> bool {
         self.code == 10042 || self.message.to_ascii_lowercase().contains("enable r2")
@@ -90,7 +100,10 @@ fn explain(what: &str, needs: &str, e: &CfError) -> String {
         return "R2 storage is not turned on for this Cloudflare account yet. Open R2 in the Cloudflare dashboard, turn it on (the free plan is enough), then try again.".into();
     }
     if e.is_auth() {
-        return format!("The token is not allowed to {what}. Create the token again with the button in step 2 so it has \"{needs}\".");
+        return format!("The token is not allowed to {what}. Create the token again with the button in step 2 so it has \"{needs}\". Cloudflare said: {e}");
+    }
+    if e.no_subdomain() {
+        return format!("Could not {what}: this Cloudflare account has no workers.dev name yet. Go back, choose Check again, and enter a workers.dev name.");
     }
     format!("Could not {what}: {e}")
 }
@@ -245,8 +258,11 @@ pub fn valid_subdomain(s: &str) -> bool {
 
 /// A workers.dev name derived from the account name, used when the account has none yet.
 pub fn suggest_subdomain(account_name: &str) -> String {
-    let mut s: String = account_name
-        .to_ascii_lowercase()
+    let lower = account_name.to_ascii_lowercase();
+    let own = lower.trim().trim_end_matches("'s account");
+    // New accounts are named after the owner's e-mail address, which must not end up in a public address.
+    let own = if own.contains('@') { "" } else { own };
+    let mut s: String = own
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
@@ -293,6 +309,20 @@ async fn account_subdomain(cf: &Cf, account: &str) -> Result<Option<String>, CfE
     match cf.get(&format!("/accounts/{account}/workers/subdomain")).await {
         Ok(v) => Ok(v.get("subdomain").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)),
         Err(e) if e.not_found() || e.code == 10007 => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn name_taken(name: &str) -> String {
+    format!("The workers.dev name \"{name}\" is already used by someone else. Go back, choose another name and try again.")
+}
+
+/// Is this workers.dev name still free? Cloudflare answers 10032 for a free name, 10031 for a used one.
+async fn subdomain_free(cf: &Cf, account: &str, name: &str) -> Result<bool, CfError> {
+    match cf.get(&format!("/accounts/{account}/workers/subdomains/{name}")).await {
+        Ok(_) => Ok(false),
+        Err(e) if e.name_taken() => Ok(false),
+        Err(e) if e.code == 10032 || e.not_found() => Ok(true),
         Err(e) => Err(e),
     }
 }
@@ -505,29 +535,58 @@ pub struct HealthLite {
     pub needs_setup: bool,
 }
 
+/// A client that reaches a new workers.dev address through Cloudflare's network without asking
+/// DNS for it. An address that does not exist yet must not be looked up: DNS servers remember
+/// "no such name" for workers.dev for 30 minutes, also after the address starts to work.
+async fn edge_client(url: &str) -> Option<Client> {
+    let host = reqwest::Url::parse(url).ok()?.host_str()?.to_string();
+    if !host.ends_with(".workers.dev") {
+        return None;
+    }
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(("workers.dev", 443)).await.ok()?.collect();
+    if addrs.is_empty() {
+        return None;
+    }
+    Client::builder().timeout(Duration::from_secs(10)).resolve_to_addrs(&host, &addrs).build().ok()
+}
+
+async fn read_health(client: &Client, health_url: &str) -> Option<HealthLite> {
+    let res = client.get(health_url).header("cache-control", "no-cache").send().await.ok()?;
+    let h = res.json::<HealthLite>().await.ok()?;
+    (h.ok && h.service.as_deref() == Some("am-backup")).then_some(h)
+}
+
 /// Waits until the server answers at its address, ideally with the code just uploaded.
-pub async fn wait_online(health_url: &str, build: &str, limit: Duration) -> Option<HealthLite> {
-    let client = Client::builder().timeout(Duration::from_secs(10)).build().ok()?;
+/// `new_address`: the address was published a moment ago.
+pub async fn wait_online(health_url: &str, build: &str, new_address: bool, limit: Duration) -> Option<HealthLite> {
     let start = Instant::now();
-    let mut last_ok: Option<HealthLite> = None;
-    while start.elapsed() < limit {
-        if let Ok(res) = client.get(health_url).header("cache-control", "no-cache").send().await {
-            if let Ok(h) = res.json::<HealthLite>().await {
-                if h.ok && h.service.as_deref() == Some("am-backup") {
-                    if h.build.as_deref() == Some(build) {
-                        return Some(h);
-                    }
-                    // An older copy can answer for a few seconds after an update.
-                    if start.elapsed() > Duration::from_secs(40) {
-                        return Some(h);
-                    }
-                    last_ok = Some(h);
+    if new_address {
+        if let Some(edge) = edge_client(health_url).await {
+            while read_health(&edge, health_url).await.is_none() {
+                if start.elapsed() >= limit {
+                    return None; // without a look-up that DNS servers would remember
                 }
+                tokio::time::sleep(Duration::from_secs(3)).await;
             }
+            // Cloudflare answers; give its DNS a moment before the first normal look-up.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    }
+    let client = Client::builder().timeout(Duration::from_secs(10)).build().ok()?;
+    let mut last_ok: Option<HealthLite> = None;
+    loop {
+        if let Some(h) = read_health(&client, health_url).await {
+            // An older copy can answer for a few seconds after an update.
+            if h.build.as_deref() == Some(build) || start.elapsed() > Duration::from_secs(40) {
+                return Some(h);
+            }
+            last_ok = Some(h);
+        }
+        if start.elapsed() >= limit {
+            return last_ok;
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
-    last_ok
 }
 
 pub async fn deploy(cf: &Cf, req: &DeployRequest, emit: &(dyn Fn(StepEvent) + Send + Sync)) -> Result<DeployOutcome, String> {
@@ -546,6 +605,18 @@ pub async fn deploy(cf: &Cf, req: &DeployRequest, emit: &(dyn Fn(StepEvent) + Se
         return Err(fail("check", bad.detail.clone()));
     }
     let names = pre.names.clone();
+    let wanted_subdomain = req.subdomain.clone().unwrap_or_else(|| pre.suggested_subdomain.clone()).trim().to_ascii_lowercase();
+    if pre.subdomain.is_none() {
+        // Find out about a bad name now, before anything is made.
+        if !valid_subdomain(&wanted_subdomain) {
+            return Err(fail("check", "The workers.dev name can use lowercase letters, numbers and dashes.".into()));
+        }
+        match subdomain_free(cf, a, &wanted_subdomain).await {
+            Ok(true) => {}
+            Ok(false) => return Err(fail("check", name_taken(&wanted_subdomain))),
+            Err(e) => return Err(fail("check", explain("check the workers.dev name", "Workers Scripts: Edit", &e))),
+        }
+    }
     step("check", "done", None);
 
     // 1. Database
@@ -646,39 +717,25 @@ pub async fn deploy(cf: &Cf, req: &DeployRequest, emit: &(dyn Fn(StepEvent) + Se
     Cf::parse(res).await.map_err(|e| fail("upload", explain("upload the server", "Workers Scripts: Edit", &e)))?;
     step("upload", "done", Some(format!("Version {}", b.version)));
 
-    // 5. Nightly housekeeping
-    step("schedule", "running", None);
-    let crons: Vec<Value> = b.crons.iter().map(|c| json!({ "cron": c })).collect();
-    cf.call(Method::PUT, &format!("/accounts/{a}/workers/scripts/{}/schedules", names.worker), Some(Value::Array(crons)))
-        .await
-        .map_err(|e| fail("schedule", explain("turn on nightly housekeeping", "Workers Scripts: Edit", &e)))?;
-    step("schedule", "done", None);
-
-    // 6. Web address
+    // 5. Web address. Before the schedule: Cloudflare refuses schedules (code 10063) while the
+    // account has no workers.dev name.
     step("address", "running", None);
     let subdomain = match pre.subdomain.clone() {
         Some(s) => s,
         None => {
-            let wanted = req.subdomain.clone().unwrap_or_else(|| pre.suggested_subdomain.clone()).trim().to_ascii_lowercase();
-            if !valid_subdomain(&wanted) {
-                return Err(fail("address", "The workers.dev name can use lowercase letters, numbers and dashes.".into()));
-            }
             let v = cf
-                .call(Method::PUT, &format!("/accounts/{a}/workers/subdomain"), Some(json!({ "subdomain": wanted })))
+                .call(Method::PUT, &format!("/accounts/{a}/workers/subdomain"), Some(json!({ "subdomain": wanted_subdomain })))
                 .await
-                .map_err(|e| {
-                    fail(
-                        "address",
-                        if e.status == 409 || e.message.to_ascii_lowercase().contains("taken") || e.message.to_ascii_lowercase().contains("exists") {
-                            format!("The workers.dev name \"{wanted}\" is already taken. Choose another name and try again.")
-                        } else {
-                            explain("create the workers.dev address", "Workers Scripts: Edit", &e)
-                        },
-                    )
-                })?;
-            v.get("subdomain").and_then(Value::as_str).unwrap_or(&wanted).to_string()
+                .map_err(|e| fail("address", if e.name_taken() { name_taken(&wanted_subdomain) } else { explain("create the workers.dev address", "Workers Scripts: Edit", &e) }))?;
+            v.get("subdomain").and_then(Value::as_str).unwrap_or(&wanted_subdomain).to_string()
         }
     };
+    let was_published = cf
+        .get(&format!("/accounts/{a}/workers/scripts/{}/subdomain", names.worker))
+        .await
+        .ok()
+        .and_then(|v| v.get("enabled").and_then(Value::as_bool))
+        .unwrap_or(false);
     cf.call(
         Method::POST,
         &format!("/accounts/{a}/workers/scripts/{}/subdomain", names.worker),
@@ -689,13 +746,24 @@ pub async fn deploy(cf: &Cf, req: &DeployRequest, emit: &(dyn Fn(StepEvent) + Se
     let server_url = workers_dev_url(&names.worker, &subdomain);
     step("address", "done", Some(server_url.replace("https://", "")));
 
+    // 6. Nightly housekeeping
+    step("schedule", "running", None);
+    let crons: Vec<Value> = b.crons.iter().map(|c| json!({ "cron": c })).collect();
+    cf.call(Method::PUT, &format!("/accounts/{a}/workers/scripts/{}/schedules", names.worker), Some(Value::Array(crons)))
+        .await
+        .map_err(|e| fail("schedule", explain("turn on nightly housekeeping", "Workers Scripts: Edit", &e)))?;
+    step("schedule", "done", None);
+
     // 7. Online check
-    step("online", "running", Some("A new address can take a few minutes to start working.".into()));
     let health_url = match &cf.health_override {
         Some(h) => format!("{}/api/health", h.trim_end_matches('/')),
         None => format!("{server_url}/api/health"),
     };
-    let health = wait_online(&health_url, &b.build, Duration::from_secs(if cf.health_override.is_some() { 20 } else { 240 })).await;
+    let new_address = pre.subdomain.is_none() || !was_published;
+    step("online", "running", new_address.then(|| "Cloudflare is starting the new address. This usually takes 2 to 5 minutes, sometimes 10.".into()));
+    // The first address of a real account took three and a half minutes to answer.
+    let limit = Duration::from_secs(if cf.health_override.is_some() { 20 } else if new_address { 600 } else { 240 });
+    let health = wait_online(&health_url, &b.build, new_address, limit).await;
     let online = health.is_some();
     let needs_setup = health.as_ref().map(|h| h.needs_setup).unwrap_or(new_key.is_some());
     step("online", if online { "done" } else { "waiting" }, if online { None } else { Some("Not answering yet".into()) });
@@ -741,10 +809,36 @@ mod tests {
         assert_ne!(k, new_setup_key());
     }
 
+    fn err(status: u16, code: i64, message: &str) -> CfError {
+        CfError { status, code, message: message.into() }
+    }
+
+    #[test]
+    fn only_real_permission_errors_blame_the_token() {
+        // Answers recorded from the Cloudflare API.
+        for e in [err(403, 10000, "Authentication error"), err(401, 10000, "Authentication error"), err(403, 9109, "Invalid access token")] {
+            assert!(e.is_auth());
+            let m = explain("manage Workers", "Workers Scripts: Edit", &e);
+            assert!(m.contains("not allowed") && m.contains(&e.message), "{m}");
+        }
+        let e = err(403, 10063, "You need a workers.dev subdomain in order to proceed.");
+        assert!(!e.is_auth());
+        let m = explain("turn on nightly housekeeping", "Workers Scripts: Edit", &e);
+        assert!(m.contains("no workers.dev name") && !m.contains("token"), "{m}");
+        let e = err(403, 10031, "Subdomain 'test' is unavailable. Please try a different one.");
+        assert!(!e.is_auth() && e.name_taken());
+        // Anything this app does not know is passed on in Cloudflare's own words.
+        let m = explain("upload the server", "Workers Scripts: Edit", &err(403, 12345, "Something new"));
+        assert!(m.contains("Something new") && m.contains("12345") && !m.contains("token"), "{m}");
+    }
+
     #[test]
     fn subdomain_suggestion() {
         let s = suggest_subdomain("AM True Tax's Account");
-        assert!(s.starts_with("am-true-tax-s-account-"), "{s}");
+        assert!(s.starts_with("am-true-tax-"), "{s}");
+        assert!(!s.contains("account"), "{s}");
+        let s = suggest_subdomain("Someone.123@example.com's Account");
+        assert!(s.starts_with("am-backup-") && !s.contains("someone"), "{s}");
         assert!(valid_subdomain(&s));
         assert!(valid_subdomain(&suggest_subdomain("!!")));
     }

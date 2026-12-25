@@ -30,7 +30,7 @@ export default function About() {
         <AppMark size={72} />
         <div className={s.heroText}>
           <Title2 as="h1">AM Backup</Title2>
-          <Body1 className={s.muted}>Backup and restore for Tally data folders · Version {info?.version ?? '1.0.0'}</Body1>
+          <Body1 className={s.muted}>Backup and restore for Tally data folders · Version {info?.version ?? '1.0.1'}</Body1>
         </div>
       </div>
 
